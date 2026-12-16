@@ -1,0 +1,15 @@
+# Python
+__pycache__/
+*.pyc
+
+# C++
+*.exe
+*.o
+*.out
+build/
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
