@@ -16,7 +16,24 @@ std::string to_lower(std::string s) {
 }
 }  // namespace
 
-TaskManager::TaskManager(Logger* logger) : logger_(logger) {}
+TaskManager::TaskManager(Logger* logger, IStorage* storage)
+    : logger_(logger), storage_(storage) {
+    if (storage_) {
+        auto loaded = storage_->load_all();
+        for (const auto& t : loaded) tasks_[t.id] = t;
+        int max_id = 0;
+        for (const auto& [id, t] : tasks_) max_id = std::max(max_id, id);
+        next_id_ = max_id + 1;
+    }
+}
+
+void TaskManager::save() {
+    if (!storage_) return;
+    std::vector<Task> all;
+    all.reserve(tasks_.size());
+    for (const auto& [id, t] : tasks_) all.push_back(t);
+    storage_->save_all(all);
+}
 
 Task TaskManager::add_task(const std::string& title, int priority,
                            const std::vector<std::string>& tags) {
@@ -33,6 +50,7 @@ Task TaskManager::add_task(const std::string& title, int priority,
     t.priority = static_cast<Priority>(priority);
     t.tags = tags;
     tasks_[t.id] = t;
+    save();
     if (logger_) logger_->info("Создана задача id=" + std::to_string(t.id));
     return t;
 }
@@ -45,6 +63,7 @@ void TaskManager::complete_task(int task_id) {
     }
     it->second.is_done = true;
     it->second.status = Status::DONE;
+    save();
     if (logger_) logger_->info("Задача id=" + std::to_string(task_id) + " выполнена");
 }
 
@@ -55,6 +74,7 @@ void TaskManager::delete_task(int task_id) {
         throw TaskNotFoundError("Задача с id=" + std::to_string(task_id) + " не найдена");
     }
     tasks_.erase(it);
+    save();
     if (logger_) logger_->info("Задача id=" + std::to_string(task_id) + " удалена");
 }
 

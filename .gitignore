@@ -16,3 +16,7 @@ Thumbs.db
 # Logs
 *.log
 logs/*.log
+
+# Data files
+data/*
+!data/.gitkeep
