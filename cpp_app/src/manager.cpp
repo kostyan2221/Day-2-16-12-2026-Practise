@@ -1,7 +1,6 @@
-﻿#include "manager.hpp"
+#include "manager.hpp"
 
 #include <algorithm>
-#include <cctype>
 
 #include "exceptions.hpp"
 #include "validator.hpp"
@@ -10,7 +9,6 @@ namespace taskflow {
 
 namespace {
 std::string to_lower(std::string s) {
-    // Побайтовое понижение регистра для UTF-8 (кириллица + латиница)
     std::string out;
     out.reserve(s.size());
     std::size_t i = 0;
@@ -22,22 +20,18 @@ std::string to_lower(std::string s) {
         } else if (c == 0xD0 && i + 1 < s.size()) {
             unsigned char n = static_cast<unsigned char>(s[i + 1]);
             if (n >= 0x90 && n <= 0xAF) {
-                // А-Я (D0 90..AF) -> а-я (D0 B0..BF и D1 80..8F)
                 if (n <= 0x9F) {
                     out.push_back(static_cast<char>(0xD0));
-                    out.push_back(static_cast<char>(n + 0x20)); // А-П -> а-п
+                    out.push_back(static_cast<char>(n + 0x20));
                 } else {
                     out.push_back(static_cast<char>(0xD1));
-                    out.push_back(static_cast<char>(n - 0x20)); // Р-Я -> р-я
+                    out.push_back(static_cast<char>(n - 0x20));
                 }
-                ++i;
-                i += 1;
+                i += 2;
             } else if (n == 0x81) {
-                // Ё (D0 81) -> ё (D1 91)
                 out.push_back(static_cast<char>(0xD1));
                 out.push_back(static_cast<char>(0x91));
-                ++i;
-                i += 1;
+                i += 2;
             } else {
                 out.push_back(static_cast<char>(c));
                 ++i;
@@ -55,19 +49,34 @@ std::string task_payload(const Task& t) {
 }
 }  // namespace
 
-TaskManager::TaskManager(IStorage* storage, EventBus* bus)
-    : storage_(storage), bus_(bus) {
+TaskManager::TaskManager(IStorage* storage, EventBus* bus, bool auto_save)
+    : storage_(storage), bus_(bus), auto_save_(auto_save) {
     if (storage_) {
         for (const auto& t : storage_->load_all()) tasks_[t.id] = t;
     }
     int max_id = 0;
     for (const auto& [id, _] : tasks_) max_id = std::max(max_id, id);
     next_id_ = max_id + 1;
+    rebuild_tag_index();
+}
+
+void TaskManager::rebuild_tag_index() {
+    tag_index_.clear();
+    for (const auto& [id, t] : tasks_) {
+        for (const auto& tag : t.tags) tag_index_[tag].insert(id);
+    }
+}
+
+void TaskManager::flush() {
+    if (!storage_) return;
+    std::vector<Task> all;
+    all.reserve(tasks_.size());
+    for (const auto& [id, t] : tasks_) all.push_back(t);
+    storage_->save_all(all);
 }
 
 void TaskManager::push_snapshot(const std::string& action) {
-    Snapshot s{action, get_all_tasks(), next_id_};
-    history_.push_back(std::move(s));
+    history_.push_back(Snapshot{action, get_all_tasks(), next_id_});
 }
 
 Task TaskManager::add_task(const std::string& title, int priority,
@@ -80,30 +89,36 @@ Task TaskManager::add_task(const std::string& title, int priority,
     t.priority = static_cast<Priority>(priority);
     t.tags = tags;
     tasks_[t.id] = t;
+    for (const auto& tag : tags) tag_index_[tag].insert(t.id);
     if (bus_) bus_->emit("task_added", task_payload(t));
+    if (auto_save_) flush();
     return t;
 }
 
 void TaskManager::complete_task(int task_id) {
     auto it = tasks_.find(task_id);
-    if (it == tasks_.end()) {
+    if (it == tasks_.end())
         throw TaskNotFoundError("Задача с id=" + std::to_string(task_id) + " не найдена");
-    }
     push_snapshot("complete");
     it->second.is_done = true;
     it->second.status = Status::DONE;
     if (bus_) bus_->emit("task_completed", task_payload(it->second));
+    if (auto_save_) flush();
 }
 
 void TaskManager::delete_task(int task_id) {
     auto it = tasks_.find(task_id);
-    if (it == tasks_.end()) {
+    if (it == tasks_.end())
         throw TaskNotFoundError("Задача с id=" + std::to_string(task_id) + " не найдена");
-    }
     push_snapshot("delete");
     Task removed = it->second;
     tasks_.erase(it);
+    for (const auto& tag : removed.tags) {
+        auto ti = tag_index_.find(tag);
+        if (ti != tag_index_.end()) ti->second.erase(task_id);
+    }
     if (bus_) bus_->emit("task_deleted", task_payload(removed));
+    if (auto_save_) flush();
 }
 
 bool TaskManager::undo() {
@@ -113,18 +128,15 @@ bool TaskManager::undo() {
     tasks_.clear();
     for (const auto& t : snap.tasks) tasks_[t.id] = t;
     next_id_ = snap.next_id;
+    rebuild_tag_index();
     if (bus_) bus_->emit("task_restored", "undo:" + snap.action);
+    if (auto_save_) flush();
     return true;
-}
-
-void TaskManager::restore_state(const std::vector<Task>& tasks, int next_id) {
-    tasks_.clear();
-    for (const auto& t : tasks) tasks_[t.id] = t;
-    next_id_ = next_id;
 }
 
 std::vector<Task> TaskManager::get_all_tasks() const {
     std::vector<Task> out;
+    out.reserve(tasks_.size());
     for (const auto& [id, t] : tasks_) out.push_back(t);
     return out;
 }
@@ -154,9 +166,11 @@ std::vector<Task> TaskManager::search_by_title(const std::string& query) const {
 
 std::vector<Task> TaskManager::filter_by_tag(const std::string& tag) const {
     std::vector<Task> out;
-    for (const auto& [id, t] : tasks_) {
-        if (std::find(t.tags.begin(), t.tags.end(), tag) != t.tags.end())
-            out.push_back(t);
+    auto it = tag_index_.find(tag);
+    if (it == tag_index_.end()) return out;
+    for (int id : it->second) {
+        auto tit = tasks_.find(id);
+        if (tit != tasks_.end()) out.push_back(tit->second);
     }
     return out;
 }
@@ -164,9 +178,7 @@ std::vector<Task> TaskManager::filter_by_tag(const std::string& tag) const {
 Stats TaskManager::get_stats() const {
     Stats s;
     s.total = static_cast<int>(tasks_.size());
-    for (const auto& [id, t] : tasks_) {
-        if (t.is_done) ++s.done;
-    }
+    for (const auto& [id, t] : tasks_) if (t.is_done) ++s.done;
     s.remaining = s.total - s.done;
     return s;
 }
