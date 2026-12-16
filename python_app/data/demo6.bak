@@ -1,0 +1,22 @@
+[
+  {
+    "id": 1,
+    "title": "Купить хлеб",
+    "priority": 2,
+    "is_done": true,
+    "status": 2,
+    "tags": [
+      "быт"
+    ]
+  },
+  {
+    "id": 2,
+    "title": "Сделать лабу",
+    "priority": 4,
+    "is_done": false,
+    "status": 0,
+    "tags": [
+      "учёба"
+    ]
+  }
+]

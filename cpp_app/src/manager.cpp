@@ -10,10 +10,46 @@ namespace taskflow {
 
 namespace {
 std::string to_lower(std::string s) {
-    std::transform(s.begin(), s.end(), s.begin(),
-                   [](unsigned char c) { return std::tolower(c); });
-    return s;
+    // Побайтовое понижение регистра для UTF-8 (кириллица + латиница)
+    std::string out;
+    out.reserve(s.size());
+    std::size_t i = 0;
+    while (i < s.size()) {
+        unsigned char c = static_cast<unsigned char>(s[i]);
+        if (c >= 'A' && c <= 'Z') {
+            out.push_back(static_cast<char>(c - 'A' + 'a'));
+            ++i;
+        } else if (c == 0xD0 && i + 1 < s.size()) {
+            unsigned char n = static_cast<unsigned char>(s[i + 1]);
+            if (n >= 0x90 && n <= 0xAF) {
+                // А-Я (D0 90..AF) -> а-я (D0 B0..BF и D1 80..8F)
+                if (n <= 0x9F) {
+                    out.push_back(static_cast<char>(0xD0));
+                    out.push_back(static_cast<char>(n + 0x20)); // А-П -> а-п
+                } else {
+                    out.push_back(static_cast<char>(0xD1));
+                    out.push_back(static_cast<char>(n - 0x20)); // Р-Я -> р-я
+                }
+                ++i;
+                i += 1;
+            } else if (n == 0x81) {
+                // Ё (D0 81) -> ё (D1 91)
+                out.push_back(static_cast<char>(0xD1));
+                out.push_back(static_cast<char>(0x91));
+                ++i;
+                i += 1;
+            } else {
+                out.push_back(static_cast<char>(c));
+                ++i;
+            }
+        } else {
+            out.push_back(static_cast<char>(c));
+            ++i;
+        }
+    }
+    return out;
 }
+
 std::string task_payload(const Task& t) {
     return "id=" + std::to_string(t.id) + " title=" + t.title;
 }
