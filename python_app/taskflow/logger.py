@@ -1,14 +1,14 @@
-﻿"""Файловый логгер с метками времени и ротацией по размеру (Python)."""
+﻿"""Логгер-подписчик на EventBus (Python)."""
 
 from datetime import datetime
 from pathlib import Path
 
-MAX_LOG_BYTES = 50 * 1024  # 50 КБ (домашнее задание)
+from .events import EventBus
+
+MAX_LOG_BYTES = 50 * 1024
 
 
 class Logger:
-    """Пишет события в logs/taskflow.log с датой, уровнем и сообщением."""
-
     def __init__(self, log_path: str = "logs/taskflow.log") -> None:
         self._path = Path(log_path)
         self._path.parent.mkdir(parents=True, exist_ok=True)
@@ -36,3 +36,8 @@ class Logger:
 
     def error(self, message: str) -> None:
         self._write("ERROR", message)
+
+    def subscribe(self, bus: EventBus) -> None:
+        bus.subscribe("task_added", lambda p: self.info(f"task_added: {p}"))
+        bus.subscribe("task_completed", lambda p: self.info(f"task_completed: {p}"))
+        bus.subscribe("task_deleted", lambda p: self.info(f"task_deleted: {p}"))
